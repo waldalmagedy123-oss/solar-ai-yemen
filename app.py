@@ -3,7 +3,9 @@ import json
 import math
 from engine import (
     GOVERNORATES,
+    OLD_BATTERY_VALUES,
     calculate_cables,
+    delete_product,
     fetch_orders_df,
     fetch_pvgis_data,
     fetch_products_df,
@@ -14,6 +16,7 @@ from engine import (
     insert_order,
     insert_product,
     select_best_equipment,
+    update_order_status,
 )
 from pdf_quote import build_quotation_pdf
 import streamlit as st
@@ -66,14 +69,10 @@ with st.sidebar:
 products_df = fetch_products_df()
 
 # ==========================================================
-# 1. بوابة العملاء (المستخدم العادي)
+# 1. بوابة العملاء
 # ==========================================================
 if role == "👤 بوابة العملاء (صمّم منظومتك)":
   st.header("☀️ صمّم منظومة الليثيوم لمنزلك واحصل على أفضل أسعار السوق")
-  st.write(
-      "أدخل بيانات موقعك واستهلاكك، وسيقوم المحرك الهندسي بحساب المواصفات"
-      " والأسلاك والبحث عن أرخص الأسعار المعتمدة لدى الوكلاء."
-  )
 
   col1, col2, col3 = st.columns(3)
 
@@ -102,15 +101,20 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
           "سعر الكيلوواط التجاري (ريال):", min_value=1, value=312, step=10
       )
       base_daily_kwh = (bill_yr / kw_price) / 30.0
+      monthly_bill_usd_est = (
+          bill_yr / 530.0
+      )  # تقدير تقريبي للدولار للمقارنة الزمنية
     elif calc_method == "الاستهلاك الشهري (kWh)":
       monthly_kwh = st.number_input(
           "الاستهلاك الشهري بالكيلوواط/ساعة:", min_value=0.0, value=100.0, step=5.0
       )
       base_daily_kwh = monthly_kwh / 30.0
+      monthly_bill_usd_est = (monthly_kwh * 312) / 530.0
     else:
       base_daily_kwh = st.number_input(
           "الاستهلاك اليومي بالكيلوواط/ساعة:", min_value=0.5, value=3.5, step=0.5
       )
+      monthly_bill_usd_est = (base_daily_kwh * 30 * 312) / 530.0
 
   with col2:
     st.subheader("2️⃣ أبعاد المبنى والأسلاك")
@@ -134,7 +138,7 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
     )
 
   with col3:
-    st.subheader("3️⃣ الأجهزة الإضافية بعد الاستغناء")
+    st.subheader("3️⃣ الأجهزة والترقية والاستبدال")
     ex_fridge = st.checkbox("ثلاجة منزلية موفرة (+1.2 kWh/يوم)", value=True)
     ex_washer = st.checkbox("غسالة ملابس أوتوماتيك (+0.8 kWh/يوم)", value=True)
     ex_ac = st.checkbox("مكيف إنفرتر 1.5 طن (+4.5 kWh/يوم)", value=False)
@@ -144,9 +148,16 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
         value=3.8 if ex_ac else 2.5,
         step=0.2,
     )
+    old_bat_choice = st.selectbox(
+        "🔄 استبدال بطارية قديمة (اختياري):",
+        list(OLD_BATTERY_VALUES.keys()),
+    )
+    trade_in_credit = OLD_BATTERY_VALUES[old_bat_choice]
+    has_existing_gear = st.checkbox(
+        "لدي ألواح أو منظومة قديمة أرغب بترقيتها/دمجها", value=False
+    )
     user_notes = st.text_input(
-        "ملاحظاتك أو أجهزة أخرى (اختياري):",
-        placeholder="مثال: لدي ماكينة خياطة أو مضخة ماء...",
+        "ملاحظات إضافية:", placeholder="مثال: لدي ماكينة خياطة..."
     )
 
   total_daily_kwh = (
@@ -188,8 +199,23 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
         panels_cost + inv_cost + bat_cost + cables_and_acc_total
     )
 
-    eng_profit = round(hardware_subtotal * 0.12, 1)
-    grand_total = round(hardware_subtotal + eng_profit, 0)
+    # أتعاب التركيب والهندسة (12%) + عمولات التجار الخاصة (مخفية عن العميل)
+    eng_labor_fee = round(hardware_subtotal * 0.12, 1)
+    merchant_commissions = round(
+        (num_panels * float(best_panel["commission_usd"]))
+        + float(best_inv["commission_usd"])
+        + float(best_bat["commission_usd"]),
+        1,
+    )
+    total_eng_earnings = round(eng_labor_fee + merchant_commissions, 1)
+
+    grand_total = max(
+        100.0, round(hardware_subtotal + eng_labor_fee - trade_in_credit, 0)
+    )
+
+    # حساب فترة الاسترداد التقديرية بالسنوات
+    est_monthly_savings = max(monthly_bill_usd_est * 1.2, 25.0)
+    payback_years = round(grand_total / (est_monthly_savings * 12.0), 1)
 
     st.divider()
     st.success(
@@ -209,7 +235,26 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
         f"{num_panels} × {best_panel['brand_model']}",
         f"إجمالي {total_pv_kw:.2f} kWp",
     )
-    m4.metric("التكلفة الإجمالية الجاهزة للتشغيل", f"${grand_total:,.0f}")
+    delta_txt = (
+        f"بعد خصم ${trade_in_credit:,.0f} استبدال"
+        if trade_in_credit > 0
+        else f"استرداد ~{payback_years} سنة"
+    )
+    m4.metric("التكلفة النهائية للمنظومة", f"${grand_total:,.0f}", delta_txt)
+
+    if trade_in_credit > 0:
+      st.caption(
+          f"♻️ تم خصم **${trade_in_credit:,.0f}** قيمة تقديرية لاستبدال"
+          f" ({old_bat_choice})."
+      )
+
+    if has_existing_gear:
+      st.warning(
+          "⚠️ **ملاحظة الترقية والدمج:** لا يُنصح بخلط بطاريات قديمة"
+          " (رصاص/جل) مع بطاريات الليثيوم الجديدة على نفس بنك التخزين؛ يُفضّل"
+          " الاعتماد على الليثيوم كمنظومة تخزين مستقلة وفحص توافق الألواح"
+          " القديمة مع جهد الـ MPPT أثناء المعاينة."
+      )
 
     img_cols = st.columns(3)
     for idx, (title, item) in enumerate([
@@ -225,14 +270,14 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
           )
 
     st.info(f"""
-        **📐 الدليل الهندسي لترتيب المعدات وتمديد الأسلاك في منزلك:**
-        1. **موقع الإنفرتر والبطارية:** يُثبّت الإنفرتر والبطارية في مكان مظلل وجيد التهوية قريباً من طبلون الكهرباء الرئيسي، وبمسافة لا تتجاوز **{dist_bat} متر** بينهما بكابل نحاسي **{cables_info['bat_mm2']}** لمنع هبوط الجهد.
-        2. **كابل الألواح الشمسية من السطح:** بطول **{dist_pv} متر** (ذهاب وإياب) يُستخدم كابل شمسي **{cables_info['pv_mm2']}** مع ربط الألواح على التوالي (Series) لرفع الجهد وتقليل الفاقد.
-        3. **الربط بطبلون المنزل:** كابل نحاسي **{cables_info['ac_mm2']}** بطول **{dist_ac} متر** مع قواطع حماية DC/AC ومانع صواعق.
+        **📐 الدليل الهندسي لترتيب المعدات وتمديد الأسلاك:**
+        1. **الإنفرتر والبطارية:** يُثبّتان في مكان مظلل وجيد التهوية قريباً من طبلون الكهرباء الرئيسي، وبمسافة لا تتجاوز **{dist_bat} متر** بكابل نحاسي **{cables_info['bat_mm2']}**.
+        2. **كابل الألواح:** بطول **{dist_pv} متر** (ذهاب وإياب) بمقطع **{cables_info['pv_mm2']}** وتوصيل توالي مناسب لمدخل MPPT.
+        3. **الربط بالطبلون:** كابل نحاسي **{cables_info['ac_mm2']}** بطول **{dist_ac} متر** مع قواطع حماية DC/AC وتأريض.
         """)
 
     if st.button("🤖 اطلب تحليل المستشار الذكي (Gemini AI) لهذه المنظومة"):
-      with st.spinner("جاري تحليل الأحمال والجدوى الاقتصادية لمحافظتك..."):
+      with st.spinner("جاري تحليل الأحمال والجدوى الاقتصادية..."):
         ai_text = generate_ai_consultation(
             city,
             total_daily_kwh,
@@ -242,6 +287,7 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
             num_panels,
             best_panel["brand_model"],
             grand_total,
+            payback_years,
             user_notes,
         )
         st.markdown(ai_text)
@@ -274,8 +320,11 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
         inv_cost=inv_cost,
         bat_cost=bat_cost,
         cables_and_acc_cost=cables_and_acc_total,
-        eng_and_install_cost=eng_profit,
+        eng_and_install_cost=eng_labor_fee,
+        trade_in_credit=trade_in_credit,
         grand_total=grand_total,
+        payback_years=payback_years,
+        has_existing_gear=has_existing_gear,
         engineer_name="م. علي المجيدي",
         engineer_phone="772209781",
     )
@@ -291,7 +340,7 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
     with btn_col2:
       if st.button("✅ إرسال الطلب للمهندس للتنسيق والتركيب"):
         if not c_name.strip() or not c_phone.strip():
-          st.error("يرجى إدخال الاسم ورقم الهاتف أعلاه لإرسال الطلب.")
+          st.error("يرجى إدخال الاسم ورقم الهاتف لإرسال الطلب.")
         else:
           order_summary = {
               "panel": (
@@ -315,7 +364,9 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
                   f" {dist_bat}m ({cables_info['bat_mm2']}) | AC: {dist_ac}m"
                   f" ({cables_info['ac_mm2']})"
               ),
-              "cables_and_acc_usd": cables_and_acc_total,
+              "old_battery_trade_in": f"{old_bat_choice} (-${trade_in_credit})",
+              "eng_labor_fee": f"${eng_labor_fee}",
+              "merchant_commissions": f"${merchant_commissions}",
           }
           insert_order(
               c_name.strip(),
@@ -323,44 +374,51 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
               city,
               round(total_daily_kwh, 2),
               order_summary,
+              trade_in_credit,
               grand_total,
-              eng_profit,
+              total_eng_earnings,
+              merchant_commissions,
           )
           st.balloons()
           st.success(
               "تم تسجيل طلبك بنجاح! سيتواصل معك **م. علي المجيدي** قريباً"
-              " للمعاينة وتوريد المعدات من الوكلاء المعتمدين."
+              " للمعاينة والتركيب."
           )
   else:
     st.warning(
         "لا تتوفر حالياً معدات مطابقة لهذه السعة الكبيرة في قاعدة البيانات."
-        " تواصل مباشرة مع م. علي المجيدي للتصميم الخاص."
     )
 
 # ==========================================================
-# 2. بوابة المهندس (م. علي المجيدي)
+# 2. بوابة المهندس
 # ==========================================================
 elif role == "👷‍♂️ بوابة المهندس (إدارة الطلبات والتوريد)":
-  st.header("👷‍♂️ لوحة تحكم المهندس: الطلبات وخطة الشراء من التجار")
+  st.header("👷‍♂️ لوحة تحكم المهندس: الطلبات والعمولات وإدارة المخزون")
   pwd = st.text_input("أدخل كلمة مرور المهندس:", type="password")
   if pwd != ENG_PASSWORD:
-    st.info("هذه البوابة مخصصة للمهندس المشرف لإدارة الطلبات والتنسيق مع التجار.")
+    st.info("هذه البوابة مخصصة للمهندس المشرف.")
     st.stop()
 
   orders_df = fetch_orders_df()
   st.subheader(f"📦 طلبات العملاء الواردة ({len(orders_df)})")
-  if orders_df.empty:
-    st.info("لا توجد طلبات مسجلة حتى الآن.")
-  else:
+
+  if not orders_df.empty:
+    tot_proj_val = orders_df["total_price_usd"].sum()
+    tot_eng_earn = orders_df["eng_profit_usd"].sum()
+    k1, k2, k3 = st.columns(3)
+    k1.metric("إجمالي قيمة المشاريع", f"${tot_proj_val:,.0f}")
+    k2.metric("إجمالي أتعابك وعمولاتك", f"${tot_eng_earn:,.1f}")
+    k3.metric("عدد الطلبات", f"{len(orders_df)}")
+
     for _, row in orders_df.iterrows():
       with st.expander(
-          f"طلب #{row['id']} | العميل: {row['client_name']}"
-          f" ({row['client_phone']}) - {row['client_city']} | الإجمالي:"
-          f" ${row['total_price_usd']:,.0f}"
+          f"طلب #{row['id']} | {row['client_name']} ({row['client_phone']}) -"
+          f" {row['client_city']} | الإجمالي: ${row['total_price_usd']:,.0f}"
+          f" | الحالة: {row['status']}"
       ):
         st.write(
-            f"**الاستهلاك اليومي:** {row['daily_kwh']} kWh/يوم | **صافي أتعاب"
-            f" وأرباح المهندس:** `${row['eng_profit_usd']:,.1f}`"
+            f"**الاستهلاك اليومي:** {row['daily_kwh']} kWh/يوم | **أتعابك"
+            f" وعمولاتك من هذا الطلب:** `${row['eng_profit_usd']:,.1f}`"
         )
         summary = (
             json.loads(row["system_summary"])
@@ -369,24 +427,64 @@ elif role == "👷‍♂️ بوابة المهندس (إدارة الطلبات
         )
         st.json(summary)
 
+        st_col1, st_col2 = st.columns([2, 1])
+        with st_col1:
+          statuses = [
+              "جديد - بانتظار التواصل",
+              "تمت المعاينة الميدانية",
+              "جاري التوريد من الوكلاء",
+              "مكتمل التركيب والتشغيل",
+          ]
+          cur_idx = (
+              statuses.index(row["status"]) if row["status"] in statuses else 0
+          )
+          new_st = st.selectbox(
+              "تحديث حالة الطلب:", statuses, index=cur_idx, key=f"st_{row['id']}"
+          )
+        with st_col2:
+          st.write("")
+          st.write("")
+          if st.button("حفظ الحالة", key=f"btn_st_{row['id']}"):
+            update_order_status(int(row["id"]), new_st)
+            st.success("تم تحديث الحالة!")
+            st.rerun()
+
         wa_msg = (
             f"مرحباً أستاذ {row['client_name']}، معك م. علي المجيدي بخصوص"
-            f" منظومة الطاقة الشمسية في {row['client_city']} (تكلفة تقديرية"
-            f" ${row['total_price_usd']:,.0f}). متى يناسبك موعد المعاينة الميدانية؟"
+            f" منظومة الطاقة الشمسية في {row['client_city']} (الإجمالي"
+            f" ${row['total_price_usd']:,.0f}). متى يناسبك موعد المعاينة؟"
         )
         st.text_area(
-            "رسالة متابعة سريعة للعميل (واتساب):",
-            wa_msg,
-            height=80,
-            key=f"wa_{row['id']}",
+            "رسالة واتساب للعميل:", wa_msg, height=75, key=f"wa_{row['id']}"
         )
+  else:
+    st.info("لا توجد طلبات مسجلة حتى الآن.")
 
   st.divider()
-  st.subheader("📋 جميع المعدات والأسعار المسجلة من الوكلاء")
+  st.subheader("📋 إدارة معدات الوكلاء والعمولات")
   st.dataframe(
       products_df.drop(columns=["image_base64"], errors="ignore"),
       use_container_width=True,
   )
+
+  if not products_df.empty:
+    del_col1, del_col2 = st.columns([3, 1])
+    with del_col1:
+      del_id = st.selectbox(
+          "اختر منتجاً لحذفه من السوق:",
+          products_df["id"].tolist(),
+          format_func=lambda x: (
+              f"#{x} - {products_df[products_df['id']==x]['brand_model'].values[0]}"
+              f" ({products_df[products_df['id']==x]['merchant_name'].values[0]})"
+          ),
+      )
+    with del_col2:
+      st.write("")
+      st.write("")
+      if st.button("🗑️ حذف المنتج"):
+        delete_product(int(del_id))
+        st.success("تم حذف المنتج.")
+        st.rerun()
 
 # ==========================================================
 # 3. بوابة الوكلاء والتجار
@@ -395,7 +493,7 @@ elif role == "🏪 بوابة الوكلاء والتجار (إضافة المع
   st.header("🏪 بوابة الوكلاء والموردين المعتمدين")
   m_pwd = st.text_input("أدخل رمز الدخول الخاص بالتجار:", type="password")
   if m_pwd != MERCHANT_PASSWORD:
-    st.info("يرجى إدخال رمز الوكيل المعتمد لإضافة أو تحديث أسعار معداتك.")
+    st.info("يرجى إدخال رمز الوكيل المعتمد لإضافة معداتك.")
     st.stop()
 
   with st.form("merchant_add_form"):
@@ -414,21 +512,24 @@ elif role == "🏪 بوابة الوكلاء والتجار (إضافة المع
           }[x],
       )
     with c2:
-      brand = st.text_input(
-          "الماركة والموديل الدقيق (مثال: Deye 5kW أو Longi 600W):"
-      )
+      brand = st.text_input("الماركة والموديل الدقيق:")
       spec = st.number_input(
           "القدرة/السعة (واط للوح، kW للإنفرتر، kWh للبطارية):",
           min_value=0.1,
           step=0.1,
       )
-      volt = st.selectbox("فولتية النظام (اختر 0 للألواح):", [0, 12, 24, 48])
+      volt = st.selectbox("فولتية النظام (0 للألواح):", [0, 12, 24, 48])
       price = st.number_input(
           "سعر القطعة الأساسي بالدولار ($):", min_value=1.0, step=5.0
       )
+      comm = st.number_input(
+          "عمولة المهندس على هذه القطعة ($ - سرية):",
+          min_value=0.0,
+          value=15.0,
+          step=5.0,
+      )
       uploaded_img = st.file_uploader(
-          "ارفع صورة المنتج أو البطاقة الفنية (اختياري):",
-          type=["jpg", "jpeg", "png"],
+          "ارفع صورة المنتج (اختياري):", type=["jpg", "jpeg", "png"]
       )
 
     st.markdown("**🚚 تكلفة التوصيل لكل محافظة ($):**")
@@ -454,11 +555,9 @@ elif role == "🏪 بوابة الوكلاء والتجار (إضافة المع
             spec,
             volt,
             price,
+            comm,
             json.dumps(fees_dict, ensure_ascii=False),
             img_b64,
         ))
-        st.success(
-            f"✅ تم نشر **{brand}** في المنصة! سيقوم النظام بترشيحه تلقائياً"
-            " للعملاء عندما يكون هو الخيار الأنسب سعراً."
-      )
-    
+        st.success(f"✅ تم نشر **{brand}** بنجاح!")
+          
