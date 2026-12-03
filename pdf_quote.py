@@ -6,7 +6,6 @@ import requests
 
 
 def _ar(text: str) -> str:
-  """تشكيل النص العربي وربط حروفه وضبط اتجاهه للعرض الصحيح داخل PDF"""
   if not text:
     return ""
   s = str(text)
@@ -50,7 +49,10 @@ def build_quotation_pdf(
     bat_cost: float,
     cables_and_acc_cost: float,
     eng_and_install_cost: float,
+    trade_in_credit: float,
     grand_total: float,
+    payback_years: float,
+    has_existing_gear: bool = False,
     engineer_name: str = "م. علي المجيدي",
     engineer_phone: str = "772209781",
 ) -> bytes:
@@ -65,7 +67,6 @@ def build_quotation_pdf(
   else:
     font_family = "Helvetica"
 
-  # ترويسة العرض الهندسي
   pdf.set_fill_color(20, 60, 110)
   pdf.rect(0, 0, 210, 32, style="F")
 
@@ -95,13 +96,12 @@ def build_quotation_pdf(
   pdf.ln(10)
   pdf.set_text_color(30, 30, 30)
 
-  # بيانات العميل والموقع
   pdf.set_font(font_family, size=12)
   pdf.set_fill_color(240, 244, 248)
   pdf.cell(
       190,
       8,
-      _ar("أولاً: بيانات العميل والمعطيات الهندسية للموقع"),
+      _ar("أولاً: بيانات العميل والمعطيات الهندسية والجدوى"),
       fill=True,
       align="R",
       new_x="LMARGIN",
@@ -127,8 +127,8 @@ def build_quotation_pdf(
       190,
       7,
       _ar(
-          f"الاستهلاك اليومي المستهدف: {daily_kwh:.2f} kWh/يوم   |   ساعات"
-          f" الذروة المعتمدة: {psh} ساعة/يوم"
+          f"الاستهلاك اليومي: {daily_kwh:.2f} kWh/يوم   |   الذروة الشمسية:"
+          f" {psh} ساعة   |   الاسترداد التقديري: {payback_years} سنة"
       ),
       align="R",
       new_x="LMARGIN",
@@ -136,7 +136,6 @@ def build_quotation_pdf(
   )
   pdf.ln(5)
 
-  # جدول المواصفات والتكاليف
   pdf.set_font(font_family, size=12)
   pdf.set_fill_color(240, 244, 248)
   pdf.cell(
@@ -152,15 +151,9 @@ def build_quotation_pdf(
 
   pdf.set_font(font_family, size=10)
   pdf.set_fill_color(220, 230, 242)
-  pdf.cell(
-      35, 8, _ar("ملاحظة فنية"), border=1, fill=True, align="C"
-  )
-  pdf.cell(
-      35, 8, _ar("الإجمالي ($)"), border=1, fill=True, align="C"
-  )
-  pdf.cell(
-      25, 8, _ar("الكمية"), border=1, fill=True, align="C"
-  )
+  pdf.cell(35, 8, _ar("ملاحظة فنية"), border=1, fill=True, align="C")
+  pdf.cell(35, 8, _ar("الإجمالي ($)"), border=1, fill=True, align="C")
+  pdf.cell(25, 8, _ar("الكمية"), border=1, fill=True, align="C")
   pdf.cell(
       95,
       8,
@@ -205,6 +198,14 @@ def build_quotation_pdf(
       ),
   ]
 
+  if trade_in_credit > 0:
+    rows.append((
+        "خصم تقييم البطارية القديمة (Trade-in)",
+        "خصم",
+        f"-${trade_in_credit:,.0f}",
+        "تخفيض التكلفة",
+    ))
+
   for desc, qty, cost, note in rows:
     pdf.cell(35, 8, _ar(note), border=1, align="C")
     pdf.cell(35, 8, _ar(cost), border=1, align="C")
@@ -213,7 +214,6 @@ def build_quotation_pdf(
         95, 8, _ar(desc), border=1, align="R", new_x="LMARGIN", new_y="NEXT"
     )
 
-  # الإجمالي النهائي
   pdf.set_font(font_family, size=11)
   pdf.set_fill_color(230, 245, 235)
   pdf.cell(
@@ -236,7 +236,6 @@ def build_quotation_pdf(
   )
   pdf.ln(6)
 
-  # التوصيات الهندسية للتركيب والكوابل
   pdf.set_font(font_family, size=12)
   pdf.set_fill_color(240, 244, 248)
   pdf.cell(
@@ -254,8 +253,8 @@ def build_quotation_pdf(
   notes = [
       (
           f"• تثبيت الإنفرتر والبطارية في مكان مظلل وجيد التهوية، مع إبقاء"
-          f" المسافة بينهما قصيرة (~{dist_bat}م) بكابل"
-          f" {cables_info['bat_mm2']} لمنع هبوط الجهد."
+          f" المسافة قصيرة (~{dist_bat}م) بكابل {cables_info['bat_mm2']}"
+          " لتقليل هبوط الجهد."
       ),
       (
           f"• تمديد كابل الألواح من السطح (~{dist_pv}م) بمقطع"
@@ -266,11 +265,17 @@ def build_quotation_pdf(
           f"• ربط خرج الإنفرتر بطبلون المنزل (~{dist_ac}م) بكابل"
           f" {cables_info['ac_mm2']} مع قواطع حماية DC/AC وتأريض سليم."
       ),
-      (
-          "• الأسعار تقديرية ومرتبطة بتوفر المخزون لدى الوكلاء وأسعار النقل"
-          " وقت التعميد النهائي."
-      ),
   ]
+  if has_existing_gear:
+    notes.append(
+        "• تنبيه الترقية: يُفضّل فصل البطاريات القديمة تماماً وعدم دمجها مع"
+        " بطارية الليثيوم الجديدة، وفحص توافق الألواح الحالية قبل الدمج."
+    )
+  notes.append(
+      "• الأسعار تقديرية ومرتبطة بتوفر المخزون لدى الوكلاء وأسعار النقل وقت"
+      " التعميد النهائي."
+  )
+
   for n in notes:
     pdf.cell(190, 7, _ar(n), align="R", new_x="LMARGIN", new_y="NEXT")
 
