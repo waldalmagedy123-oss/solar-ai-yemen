@@ -1,16 +1,10 @@
 import base64
 from io import BytesIO
 import json
-import math
 import os
 import sqlite3
-import urllib.parse
-import arabic_reshaper
-from bidi.algorithm import get_display
 from google import genai
 from google.genai import types
-import matplotlib.patches as patches
-import matplotlib.pyplot as plt
 import pandas as pd
 from PIL import Image
 import psycopg2
@@ -35,12 +29,6 @@ OLD_BATTERY_VALUES = {
     "بطاريتان 12V 200Ah (نظام 24V مستعملة)": 90.0,
     "أربع بطاريات 12V 200Ah (نظام 48V مستعملة)": 180.0,
 }
-
-
-def ar_shape(text: str) -> str:
-  if not text:
-    return ""
-  return get_display(arabic_reshaper.reshape(str(text)))
 
 
 def get_db_mode():
@@ -264,7 +252,8 @@ def init_db():
     sql = (
         "INSERT INTO products (merchant_name, merchant_phone, merchant_city,"
         " category, brand_model, spec_value, voltage, price_usd,"
-        f" commission_usd, delivery_fees, image_base64) VALUES ({','.join([ph]*11)})"
+        " commission_usd, delivery_fees, image_base64) VALUES"
+        f" ({','.join([ph]*11)})"
     )
     cur.executemany(sql, seed)
     conn.commit()
@@ -438,264 +427,6 @@ def calculate_cables(sys_v, inv_kw, dist_pv, dist_bat, dist_ac):
   }
 
 
-def build_package_option(
-    products_df,
-    city,
-    psh,
-    daily_kwh,
-    peak_kw,
-    dist_pv,
-    dist_bat,
-    dist_ac,
-    trade_in_credit,
-    monthly_bill_usd_est,
-    tier="standard",
-):
-  """بناء باقة كاملة: 'economic' (اقتصادية) أو 'ideal' (مثالية مع احتياطي غيوم وتوسع)"""
-  safety_factor = 1.0 if tier == "economic" else 1.25
-  bat_margin = 1.05 if tier == "economic" else 1.30
-  pv_margin = 0.85 if tier == "economic" else 0.78
-
-  req_inv_kw = peak_kw * (1.15 if tier == "economic" else 1.35)
-  sys_v = 24 if req_inv_kw <= 3.5 else 48
-  req_bat_kwh = (daily_kwh * bat_margin) / 0.85
-  req_pv_watt = (daily_kwh * 1000 * safety_factor) / (psh * pv_margin)
-
-  best_inv = select_best_equipment(
-      products_df, "inverter", req_inv_kw, city, req_voltage=sys_v
-  )
-  best_bat = select_best_equipment(
-      products_df, "battery", req_bat_kwh, city, req_voltage=sys_v
-  )
-  best_panel = select_best_equipment(products_df, "panel", 550, city)
-
-  if best_inv is None or best_bat is None or best_panel is None:
-    return None
-
-  num_panels = max(2, math.ceil(req_pv_watt / float(best_panel["spec_value"])))
-  total_pv_kw = (num_panels * float(best_panel["spec_value"])) / 1000.0
-
-  cables_info = calculate_cables(
-      sys_v, float(best_inv["spec_value"]), dist_pv, dist_bat, dist_ac
-  )
-  protection_and_frames = 90.0 + (num_panels * 15.0)
-  cables_and_acc_total = round(
-      cables_info["total_cables_cost"] + protection_and_frames, 1
-  )
-
-  panels_cost = num_panels * float(best_panel["landed_price"])
-  inv_cost = float(best_inv["landed_price"])
-  bat_cost = float(best_bat["landed_price"])
-  hardware_subtotal = panels_cost + inv_cost + bat_cost + cables_and_acc_total
-
-  eng_labor_fee = round(hardware_subtotal * 0.12, 1)
-  merchant_commissions = round(
-      (num_panels * float(best_panel["commission_usd"]))
-      + float(best_inv["commission_usd"])
-      + float(best_bat["commission_usd"]),
-      1,
-  )
-  total_eng_earnings = round(eng_labor_fee + merchant_commissions, 1)
-  grand_total = max(
-      100.0, round(hardware_subtotal + eng_labor_fee - trade_in_credit, 0)
-  )
-
-  est_monthly_savings = max(monthly_bill_usd_est * 1.2, 25.0)
-  payback_years = round(grand_total / (est_monthly_savings * 12.0), 1)
-
-  return {
-      "tier": tier,
-      "sys_v": sys_v,
-      "best_inv": best_inv,
-      "best_bat": best_bat,
-      "best_panel": best_panel,
-      "num_panels": num_panels,
-      "total_pv_kw": total_pv_kw,
-      "cables_info": cables_info,
-      "cables_and_acc_total": cables_and_acc_total,
-      "panels_cost": panels_cost,
-      "inv_cost": inv_cost,
-      "bat_cost": bat_cost,
-      "eng_labor_fee": eng_labor_fee,
-      "merchant_commissions": merchant_commissions,
-      "total_eng_earnings": total_eng_earnings,
-      "grand_total": grand_total,
-      "payback_years": payback_years,
-  }
-
-
-def draw_wiring_diagram(
-    num_panels,
-    panel_w,
-    inv_kw,
-    sys_v,
-    bat_kwh,
-    cables_info,
-    dist_pv,
-    dist_bat,
-    dist_ac,
-) -> bytes:
-  """رسم مخطط هندسي مبسط يوضح توزيع المعدات والكابلات والحمايات"""
-  fig, ax = plt.subplots(figsize=(10, 4.2), dpi=150)
-  ax.set_xlim(0, 100)
-  ax.set_ylim(0, 45)
-  ax.axis("off")
-  fig.patch.set_facecolor("#F8FAFC")
-
-  def draw_box(x, y, w, h, color, title, sub1, sub2=""):
-    box = patches.FancyBboxPatch(
-        (x, y),
-        w,
-        h,
-        boxstyle="round,pad=0.6",
-        facecolor=color,
-        edgecolor="#1E293B",
-        linewidth=1.5,
-    )
-    ax.add_patch(box)
-    ax.text(
-        x + w / 2,
-        y + h * 0.68,
-        ar_shape(title),
-        ha="center",
-        va="center",
-        fontsize=10,
-        fontweight="bold",
-        color="#0F172A",
-    )
-    ax.text(
-        x + w / 2,
-        y + h * 0.38,
-        ar_shape(sub1),
-        ha="center",
-        va="center",
-        fontsize=8.5,
-        color="#334155",
-    )
-    if sub2:
-      ax.text(
-          x + w / 2,
-          y + h * 0.14,
-          ar_shape(sub2),
-          ha="center",
-          va="center",
-          fontsize=8,
-          color="#475569",
-      )
-
-  # 1. الألواح الشمسية (السطح)
-  draw_box(
-      3,
-      26,
-      24,
-      14,
-      "#DBEAFE",
-      "الألواح الشمسية (السطح)",
-      f"{num_panels} ألواح × {int(panel_w)}W",
-      "توصيل توالي MPPT",
-  )
-
-  # 2. صندوق حماية DC
-  draw_box(
-      33,
-      28,
-      15,
-      10,
-      "#FEF3C7",
-      "حماية DC",
-      "قاطع + SPD",
-      "مانع صواعق",
-  )
-
-  # 3. الإنفرتر الهجين
-  draw_box(
-      55,
-      24,
-      22,
-      16,
-      "#DCFCE7",
-      "الإنفرتر الهجين",
-      f"{inv_kw} kW / {sys_v}V",
-      "شاحن + منظم ذكي",
-  )
-
-  # 4. بطارية الليثيوم
-  draw_box(
-      55,
-      3,
-      22,
-      13,
-      "#E0E7FF",
-      "بطارية الليثيوم LFP",
-      f"{bat_kwh} kWh ({sys_v}V)",
-      "عمر 6000 دورة",
-  )
-
-  # 5. طبلون المنزل
-  draw_box(
-      83,
-      26,
-      15,
-      14,
-      "#FCE7F3",
-      "طبلون المنزل",
-      "220V AC",
-      "أحمال المنزل",
-  )
-
-  # الأسهم وبيانات الكابلات
-  # الألواح -> حماية DC -> إنفرتر
-  ax.annotate(
-      "", xy=(32.5, 33), xytext=(27.5, 33), arrowprops=dict(arrowstyle="->", lw=2, color="#DC2626")
-  )
-  ax.annotate(
-      "", xy=(54.5, 33), xytext=(48.5, 33), arrowprops=dict(arrowstyle="->", lw=2, color="#DC2626")
-  )
-  ax.text(
-      41,
-      41.5,
-      ar_shape(f"كابل شمسي {cables_info['pv_mm2']} ({dist_pv}م)"),
-      ha="center",
-      fontsize=8.5,
-      color="#B91C1C",
-      fontweight="bold",
-  )
-
-  # الإنفرتر <-> البطارية
-  ax.annotate(
-      "", xy=(66, 23.5), xytext=(66, 16.5), arrowprops=dict(arrowstyle="<->", lw=2.5, color="#1D4ED8")
-  )
-  ax.text(
-      81,
-      19.5,
-      ar_shape(f"كابل بطارية {cables_info['bat_mm2']} ({dist_bat}م)"),
-      ha="center",
-      fontsize=8.5,
-      color="#1D4ED8",
-      fontweight="bold",
-  )
-
-  # الإنفرتر -> طبلون المنزل
-  ax.annotate(
-      "", xy=(82.5, 33), xytext=(77.5, 33), arrowprops=dict(arrowstyle="->", lw=2, color="#047857")
-  )
-  ax.text(
-      88,
-      41.5,
-      ar_shape(f"كابل AC {cables_info['ac_mm2']} ({dist_ac}م)"),
-      ha="center",
-      fontsize=8.5,
-      color="#047857",
-      fontweight="bold",
-  )
-
-  buf = BytesIO()
-  plt.tight_layout()
-  plt.savefig(buf, format="png", dpi=150)
-  plt.close(fig)
-  return buf.getvalue()
-
-
 def image_to_base64(uploaded_file):
   if uploaded_file is None:
     return ""
@@ -706,37 +437,83 @@ def image_to_base64(uploaded_file):
   return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
-def analyze_bill_or_device_image(uploaded_file) -> dict:
-  """قراءة صورة الفاتورة أو ملصق الجهاز باستخدام Gemini Vision"""
+def analyze_image_with_ai(uploaded_file):
+  """قراءة صورة فاتورة كهرباء أو ملصق جهاز واستخراج الاستهلاك بالذكاء الاصطناعي"""
   try:
     api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
   except Exception:
     api_key = os.getenv("GEMINI_API_KEY", "")
 
-  if not api_key or uploaded_file is None:
-    return {"error": "يرجى توفر مفتاح Gemini API ورفع صورة واضحة."}
+  if not api_key:
+    return "⚠️ أضف مفتاح `GEMINI_API_KEY` لتفعيل قراءة الصور بالذكاء الاصطناعي."
 
   try:
     client = genai.Client(api_key=api_key)
     img_bytes = uploaded_file.getvalue()
-    mime = uploaded_file.type or "image/jpeg"
-
+    mime_type = uploaded_file.type or "image/jpeg"
     prompt = """
-        افحص هذه الصورة بعناية (قد تكون فاتورة كهرباء شهرية في اليمن أو ملصق بيانات جهاز كهربائي).
-        استخرج الأرقام بدقة وأعد النتيجة بصيغة JSON فقط بدون أي نص إضافي:
-        {
-          "type": "bill" أو "device",
-          "bill_amount_yer": رقم المبلغ الإجمالي بالريال إن كانت فاتورة وإلا 0,
-          "monthly_kwh": رقم الكيلوواط الشهري إن وجد وإلا 0,
-          "device_name": "اسم الجهاز إن كان ملصق جهاز",
-          "device_watts": قدرة الجهاز بالواط إن كان ملصق جهاز وإلا 0,
-          "summary_ar": "وصف عربي مختصر لما تم استخراجه من الصورة"
-        }
+        افحص هذه الصورة (قد تكون فاتورة كهرباء أو ملصق مواصفات جهاز كهربائي أو بطارية/لوح).
+        استخرج باختصار ووضوح بالعربية:
+        1. نوع الصورة (فاتورة أم ملصق جهاز).
+        2. الأرقام المهمة الظاهرة (القدرة بالواط W، أو الاستهلاك بالكيلوواط/ساعة kWh، أو المبلغ، أو الجهد V والتيار A).
+        3. كم يضيف هذا الجهاز أو هذه الفاتورة تقريباً من استهلاك يومي (kWh/يوم) حتى يدخله المستخدم في الحاسبة.
         """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
         contents=[
-            types.Part.from_bytes(data=img_bytes, mime_type=mime),
+            types.Part.from_bytes(data=img_bytes, mime_type=mime_type),
             prompt,
         ],
-   
+    )
+    return response.text
+  except Exception as e:
+    return f"تعذر تحليل الصورة حالياً: {e}"
+
+
+def generate_ai_consultation(
+    city,
+    daily_kwh,
+    peak_kw,
+    inv_name,
+    bat_name,
+    num_panels,
+    panel_name,
+    total_usd,
+    payback_years,
+    user_notes,
+):
+  try:
+    api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
+  except Exception:
+    api_key = os.getenv("GEMINI_API_KEY", "")
+
+  if not api_key:
+    return (
+        "⚠️ لتفعيل التحليل الذكي التلقائي، أضف مفتاح `GEMINI_API_KEY` في إعدادات"
+        " Streamlit Secrets."
+    )
+
+  try:
+    client = genai.Client(api_key=api_key)
+    prompt = f"""
+        أنت مهندس طاقة شمسية خبير في اليمن (م. علي المجيدي). قدّم تحليلاً هندسياً وتسويقياً مقنعاً ومختصراً باللغة العربية لعميل في محافظة ({city}):
+        - الاستهلاك اليومي المستهدف: {daily_kwh:.2f} kWh/يوم
+        - أقصى حمل لحظي متوقع: {peak_kw} kW
+        - فترة الاسترداد التقديرية: {payback_years} سنة
+        - ملاحظات العميل: {user_notes if user_notes else "يريد الاستغناء عن الكهرباء التجارية"}
+        - المنظومة المختارة له: إنفرتر ({inv_name})، بطارية ليثيوم ({bat_name})، عدد ({num_panels}) ألواح ({panel_name}).
+        - التكلفة الإجمالية النهائية: {total_usd:,.0f} دولار.
+
+        المطلوب في 4 نقاط مركزة:
+        1. لماذا هذه المواصفات مناسبة تماماً لطبيعة جو محافظة {city} وأحمال العميل؟
+        2. نصيحة ذهبية لإدارة تشغيل الأجهزة الثقيلة (الغسالة/المكواة/المكيف) لإطالة عمر بطارية الليثيوم 10 سنوات.
+        3. قراءة عملية لجدوى الاسترداد والتوفير مقارنة بدفع فواتير الكهرباء التجارية المرتفعة.
+        4. دعوة مهنية للتواصل مع م. علي المجيدي للمعاينة الميدانية والتركيب الهندسي المضمون.
+        """
+    response = client.models.generate_content(
+        model="gemini-3.5-flash-lite", contents=prompt
+    )
+    return response.text
+  except Exception as e:
+    return f"تعذر الاتصال بالمستشار الذكي حالياً: {e}"
+      
