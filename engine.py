@@ -21,6 +21,14 @@ GOVERNORATES = {
     "مأرب": {"lat": 15.4625, "lon": 45.3258, "fallback_psh": 5.9},
 }
 
+OLD_BATTERY_VALUES = {
+    "لا يوجد بطارية قديمة": 0.0,
+    "بطارية جل/رصاص 12V 100Ah (مستعملة)": 25.0,
+    "بطارية جل/رصاص 12V 200Ah (مستعملة)": 45.0,
+    "بطاريتان 12V 200Ah (نظام 24V مستعملة)": 90.0,
+    "أربع بطاريات 12V 200Ah (نظام 48V مستعملة)": 180.0,
+}
+
 
 def get_db_mode():
   try:
@@ -40,6 +48,40 @@ def get_connection():
   return sqlite3.connect("solar_local.db", check_same_thread=False)
 
 
+def _ensure_columns(cur, mode):
+  if mode == "sqlite":
+    cur.execute("PRAGMA table_info(products)")
+    p_cols = {r[1] for r in cur.fetchall()}
+    if "commission_usd" not in p_cols:
+      cur.execute(
+          "ALTER TABLE products ADD COLUMN commission_usd REAL DEFAULT 0"
+      )
+
+    cur.execute("PRAGMA table_info(orders)")
+    o_cols = {r[1] for r in cur.fetchall()}
+    if "trade_in_credit_usd" not in o_cols:
+      cur.execute(
+          "ALTER TABLE orders ADD COLUMN trade_in_credit_usd REAL DEFAULT 0"
+      )
+    if "commission_total_usd" not in o_cols:
+      cur.execute(
+          "ALTER TABLE orders ADD COLUMN commission_total_usd REAL DEFAULT 0"
+      )
+  else:
+    cur.execute(
+        "ALTER TABLE products ADD COLUMN IF NOT EXISTS commission_usd DOUBLE"
+        " PRECISION NOT NULL DEFAULT 0"
+    )
+    cur.execute(
+        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS trade_in_credit_usd"
+        " DOUBLE PRECISION NOT NULL DEFAULT 0"
+    )
+    cur.execute(
+        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS commission_total_usd"
+        " DOUBLE PRECISION NOT NULL DEFAULT 0"
+    )
+
+
 def init_db():
   mode = get_db_mode()
   conn = get_connection()
@@ -50,16 +92,23 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             merchant_name TEXT, merchant_phone TEXT, merchant_city TEXT,
             category TEXT, brand_model TEXT, spec_value REAL, voltage INTEGER,
-            price_usd REAL, delivery_fees TEXT, image_base64 TEXT
+            price_usd REAL, commission_usd REAL DEFAULT 0,
+            delivery_fees TEXT, image_base64 TEXT
         )""")
     cur.execute("""CREATE TABLE IF NOT EXISTS orders (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             client_name TEXT, client_phone TEXT, client_city TEXT,
-            daily_kwh REAL, system_summary TEXT, total_price_usd REAL,
-            eng_profit_usd REAL, status TEXT DEFAULT 'جديد - بانتظار التواصل',
+            daily_kwh REAL, system_summary TEXT,
+            trade_in_credit_usd REAL DEFAULT 0,
+            total_price_usd REAL, eng_profit_usd REAL,
+            commission_total_usd REAL DEFAULT 0,
+            status TEXT DEFAULT 'جديد - بانتظار التواصل',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""")
     conn.commit()
+
+  _ensure_columns(cur, mode)
+  conn.commit()
 
   cur.execute("SELECT COUNT(*) FROM products")
   count = cur.fetchone()[0]
@@ -76,6 +125,7 @@ def init_db():
             600,
             0,
             92.0,
+            5.0,
             sanaa_fees,
             "",
         ),
@@ -88,6 +138,7 @@ def init_db():
             585,
             0,
             95.0,
+            5.0,
             ibb_fees,
             "",
         ),
@@ -100,6 +151,7 @@ def init_db():
             5.0,
             48,
             540.0,
+            30.0,
             sanaa_fees,
             "",
         ),
@@ -112,6 +164,7 @@ def init_db():
             5.0,
             48,
             680.0,
+            35.0,
             ibb_fees,
             "",
         ),
@@ -124,6 +177,7 @@ def init_db():
             3.5,
             24,
             290.0,
+            20.0,
             ibb_fees,
             "",
         ),
@@ -136,6 +190,7 @@ def init_db():
             8.0,
             48,
             1150.0,
+            50.0,
             sanaa_fees,
             "",
         ),
@@ -148,6 +203,7 @@ def init_db():
             5.12,
             48,
             1120.0,
+            50.0,
             sanaa_fees,
             "",
         ),
@@ -160,6 +216,7 @@ def init_db():
             10.24,
             48,
             1950.0,
+            70.0,
             ibb_fees,
             "",
         ),
@@ -172,6 +229,7 @@ def init_db():
             2.56,
             24,
             560.0,
+            25.0,
             ibb_fees,
             "",
         ),
@@ -184,6 +242,7 @@ def init_db():
             6.14,
             48,
             1280.0,
+            55.0,
             sanaa_fees,
             "",
         ),
@@ -192,7 +251,7 @@ def init_db():
     sql = (
         "INSERT INTO products (merchant_name, merchant_phone, merchant_city,"
         " category, brand_model, spec_value, voltage, price_usd,"
-        f" delivery_fees, image_base64) VALUES ({','.join([ph]*10)})"
+        f" commission_usd, delivery_fees, image_base64) VALUES ({','.join([ph]*11)})"
     )
     cur.executemany(sql, seed)
     conn.commit()
@@ -203,6 +262,9 @@ def fetch_products_df():
   conn = get_connection()
   df = pd.read_sql_query("SELECT * FROM products ORDER BY id DESC", conn)
   conn.close()
+  if "commission_usd" not in df.columns:
+    df["commission_usd"] = 0.0
+  df["commission_usd"] = df["commission_usd"].fillna(0.0)
   return df
 
 
@@ -213,10 +275,20 @@ def insert_product(data: tuple):
   ph = "%s" if mode == "postgres" else "?"
   sql = (
       "INSERT INTO products (merchant_name, merchant_phone, merchant_city,"
-      " category, brand_model, spec_value, voltage, price_usd, delivery_fees,"
-      f" image_base64) VALUES ({','.join([ph]*10)})"
+      " category, brand_model, spec_value, voltage, price_usd,"
+      f" commission_usd, delivery_fees, image_base64) VALUES ({','.join([ph]*11)})"
   )
   cur.execute(sql, data)
+  conn.commit()
+  conn.close()
+
+
+def delete_product(product_id: int):
+  mode = get_db_mode()
+  conn = get_connection()
+  cur = conn.cursor()
+  ph = "%s" if mode == "postgres" else "?"
+  cur.execute(f"DELETE FROM products WHERE id = {ph}", (int(product_id),))
   conn.commit()
   conn.close()
 
@@ -227,8 +299,10 @@ def insert_order(
     client_city,
     daily_kwh,
     summary_dict,
+    trade_in_usd,
     total_usd,
     profit_usd,
+    commission_usd,
 ):
   mode = get_db_mode()
   conn = get_connection()
@@ -236,8 +310,8 @@ def insert_order(
   ph = "%s" if mode == "postgres" else "?"
   sql = (
       "INSERT INTO orders (client_name, client_phone, client_city, daily_kwh,"
-      " system_summary, total_price_usd, eng_profit_usd) VALUES"
-      f" ({','.join([ph]*7)})"
+      " system_summary, trade_in_credit_usd, total_price_usd, eng_profit_usd,"
+      f" commission_total_usd) VALUES ({','.join([ph]*9)})"
   )
   cur.execute(
       sql,
@@ -247,9 +321,24 @@ def insert_order(
           client_city,
           daily_kwh,
           json.dumps(summary_dict, ensure_ascii=False),
+          trade_in_usd,
           total_usd,
           profit_usd,
+          commission_usd,
       ),
+  )
+  conn.commit()
+  conn.close()
+
+
+def update_order_status(order_id: int, new_status: str):
+  mode = get_db_mode()
+  conn = get_connection()
+  cur = conn.cursor()
+  ph = "%s" if mode == "postgres" else "?"
+  cur.execute(
+      f"UPDATE orders SET status = {ph} WHERE id = {ph}",
+      (new_status, int(order_id)),
   )
   conn.commit()
   conn.close()
@@ -355,6 +444,7 @@ def generate_ai_consultation(
     num_panels,
     panel_name,
     total_usd,
+    payback_years,
     user_notes,
 ):
   try:
@@ -374,14 +464,15 @@ def generate_ai_consultation(
         أنت مهندس طاقة شمسية خبير في اليمن (م. علي المجيدي). قدّم تحليلاً هندسياً وتسويقياً مقنعاً ومختصراً باللغة العربية لعميل في محافظة ({city}):
         - الاستهلاك اليومي المستهدف: {daily_kwh:.2f} kWh/يوم
         - أقصى حمل لحظي متوقع: {peak_kw} kW
+        - فترة الاسترداد التقديرية: {payback_years} سنة
         - ملاحظات العميل: {user_notes if user_notes else "يريد الاستغناء عن الكهرباء التجارية"}
         - المنظومة المختارة له: إنفرتر ({inv_name})، بطارية ليثيوم ({bat_name})، عدد ({num_panels}) ألواح ({panel_name}).
-        - التكلفة الإجمالية الشاملة: {total_usd:,.0f} دولار.
+        - التكلفة الإجمالية النهائية: {total_usd:,.0f} دولار.
 
         المطلوب في 4 نقاط مركزة:
         1. لماذا هذه المواصفات مناسبة تماماً لطبيعة جو محافظة {city} وأحمال العميل؟
         2. نصيحة ذهبية لإدارة تشغيل الأجهزة الثقيلة (الغسالة/المكواة/المكيف) لإطالة عمر بطارية الليثيوم 10 سنوات.
-        3. تقدير فترة استرداد رأس المال مقارنة بدفع فواتير الكهرباء التجارية المرتفعة.
+        3. قراءة عملية لجدوى الاسترداد والتوفير مقارنة بدفع فواتير الكهرباء التجارية المرتفعة.
         4. دعوة مهنية للتواصل مع م. علي المجيدي للمعاينة الميدانية والتركيب الهندسي المضمون.
         """
     response = client.models.generate_content(
@@ -390,4 +481,4 @@ def generate_ai_consultation(
     return response.text
   except Exception as e:
     return f"تعذر الاتصال بالمستشار الذكي حالياً: {e}"
-    
+      
