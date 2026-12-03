@@ -1,7 +1,6 @@
 import base64
 from io import BytesIO
 import json
-import math
 import os
 import sqlite3
 from google import genai
@@ -371,6 +370,27 @@ def generate_ai_consultation(
 
   try:
     client = genai.Client(api_key=api_key)
+    prompt = f"""
+        أنت مهندس طاقة شمسية خبير في اليمن (م. علي المجيدي). قدّم تحليلاً هندسياً وتسويقياً مقنعاً ومختصراً باللغة العربية لعميل في محافظة ({city}):
+        - الاستهلاك اليومي المستهدف: {daily_kwh:.2f} kWh/يوم
+        - أقصى حمل لحظي متوقع: {peak_kw} kW
+        - ملاحظات العميل: {user_notes if user_notes else "يريد الاستغناء عن الكهرباء التجارية"}
+        - المنظومة المختارة له: إنفرتر ({inv_name})، بطارية ليثيوم ({bat_name})، عدد ({num_panels}) ألواح ({panel_name}).
+        - التكلفة الإجمالية الشاملة: {total_usd:,.0f} دولار.
+
+        المطلوب في 4 نقاط مركزة:
+        1. لماذا هذه المواصفات مناسبة تماماً لطبيعة جو محافظة {city} وأحمال العميل؟
+        2. نصيحة ذهبية لإدارة تشغيل الأجهزة الثقيلة (الغسالة/المكواة/المكيف) لإطالة عمر بطارية الليثيوم 10 سنوات.
+        3. تقدير فترة استرداد رأس المال مقارنة بدفع فواتير الكهرباء التجارية المرتفعة.
+        4. دعوة مهنية للتواصل مع م. علي المجيدي للمعاينة الميدانية والتركيب الهندسي المضمون.
+        """
+    response = client.models.generate_content(
+        model="gemini-3.5-flash-lite", contents=prompt
+    )
+    return response.text
+  except Exception as e:
+    return f"تعذر الاتصال بالمستشار الذكي حالياً: {e}"
+genai.Client(api_key=api_key)
     prompt = f"""
         أنت مهندس طاقة شمسية خبير في اليمن (م. علي المجيدي). قدّم تحليلاً هندسياً وتسويقياً مقنعاً ومختصراً باللغة العربية لعميل في محافظة ({city}):
         - الاستهلاك اليومي المستهدف: {daily_kwh:.2f} kWh/يوم
