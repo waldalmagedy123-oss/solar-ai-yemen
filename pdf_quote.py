@@ -1,6 +1,17 @@
 import os
+import arabic_reshaper
+from bidi.algorithm import get_display
 from fpdf import FPDF
 import requests
+
+
+def _ar(text: str) -> str:
+  """تشكيل النص العربي وربط حروفه وضبط اتجاهه للعرض الصحيح داخل PDF"""
+  if not text:
+    return ""
+  s = str(text)
+  reshaped = arabic_reshaper.reshape(s)
+  return get_display(reshaped)
 
 
 def _ensure_arabic_font():
@@ -41,7 +52,7 @@ def build_quotation_pdf(
     eng_and_install_cost: float,
     grand_total: float,
     engineer_name: str = "م. علي المجيدي",
-    engineer_phone: str = "77XXXXXXX",
+    engineer_phone: str = "772209781",
 ) -> bytes:
   pdf = FPDF(orientation="P", unit="mm", format="A4")
   pdf.add_page()
@@ -54,16 +65,17 @@ def build_quotation_pdf(
   else:
     font_family = "Helvetica"
 
+  # ترويسة العرض الهندسي
   pdf.set_fill_color(20, 60, 110)
   pdf.rect(0, 0, 210, 32, style="F")
 
   pdf.set_text_color(255, 255, 255)
-  pdf.set_font(font_family, size=16)
+  pdf.set_font(font_family, size=15)
   pdf.set_xy(10, 7)
   pdf.cell(
       190,
       8,
-      "عرض سعر وتصميم منظومة طاقة شمسية ليثيوم (LiFePO4)",
+      _ar("عرض سعر وتصميم منظومة طاقة شمسية ليثيوم (LiFePO4)"),
       align="R",
       new_x="LMARGIN",
       new_y="NEXT",
@@ -74,7 +86,7 @@ def build_quotation_pdf(
   pdf.cell(
       190,
       6,
-      f"إعداد وتنفيذ: {engineer_name} | للتواصل والتركيب: {engineer_phone}",
+      _ar(f"إعداد وتنفيذ: {engineer_name} | للتواصل والتركيب: {engineer_phone}"),
       align="R",
       new_x="LMARGIN",
       new_y="NEXT",
@@ -83,12 +95,13 @@ def build_quotation_pdf(
   pdf.ln(10)
   pdf.set_text_color(30, 30, 30)
 
+  # بيانات العميل والموقع
   pdf.set_font(font_family, size=12)
   pdf.set_fill_color(240, 244, 248)
   pdf.cell(
       190,
       8,
-      "أولاً: بيانات العميل والمعطيات الهندسية للموقع",
+      _ar("أولاً: بيانات العميل والمعطيات الهندسية للموقع"),
       fill=True,
       align="R",
       new_x="LMARGIN",
@@ -96,13 +109,16 @@ def build_quotation_pdf(
   )
   pdf.ln(2)
 
-  pdf.set_font(font_family, size=11)
+  pdf.set_font(font_family, size=10)
   c_label = client_name.strip() if client_name.strip() else "عميل كريم"
   p_label = client_phone.strip() if client_phone.strip() else "غير محدد"
   pdf.cell(
       190,
       7,
-      f"العميل: {c_label}   |   رقم التواصل: {p_label}   |   المحافظة: {city}",
+      _ar(
+          f"العميل: {c_label}   |   رقم التواصل: {p_label}   |   المحافظة:"
+          f" {city}"
+      ),
       align="R",
       new_x="LMARGIN",
       new_y="NEXT",
@@ -110,7 +126,7 @@ def build_quotation_pdf(
   pdf.cell(
       190,
       7,
-      (
+      _ar(
           f"الاستهلاك اليومي المستهدف: {daily_kwh:.2f} kWh/يوم   |   ساعات"
           f" الذروة المعتمدة: {psh} ساعة/يوم"
       ),
@@ -120,12 +136,13 @@ def build_quotation_pdf(
   )
   pdf.ln(5)
 
+  # جدول المواصفات والتكاليف
   pdf.set_font(font_family, size=12)
   pdf.set_fill_color(240, 244, 248)
   pdf.cell(
       190,
       8,
-      "ثانياً: المواصفات الفنية المقترحة والتكلفة التقديرية ($)",
+      _ar("ثانياً: المواصفات الفنية المقترحة والتكلفة التقديرية ($)"),
       fill=True,
       align="R",
       new_x="LMARGIN",
@@ -135,16 +152,22 @@ def build_quotation_pdf(
 
   pdf.set_font(font_family, size=10)
   pdf.set_fill_color(220, 230, 242)
-  pdf.cell(95, 8, "البند والمواصفات", border=1, fill=True, align="R")
-  pdf.cell(25, 8, "الكمية", border=1, fill=True, align="C")
-  pdf.cell(35, 8, "الإجمالي ($)", border=1, fill=True, align="C")
   pdf.cell(
-      35,
+      35, 8, _ar("ملاحظة فنية"), border=1, fill=True, align="C"
+  )
+  pdf.cell(
+      35, 8, _ar("الإجمالي ($)"), border=1, fill=True, align="C"
+  )
+  pdf.cell(
+      25, 8, _ar("الكمية"), border=1, fill=True, align="C"
+  )
+  pdf.cell(
+      95,
       8,
-      "ملاحظة فنية",
+      _ar("البند والمواصفات"),
       border=1,
       fill=True,
-      align="C",
+      align="R",
       new_x="LMARGIN",
       new_y="NEXT",
   )
@@ -183,41 +206,43 @@ def build_quotation_pdf(
   ]
 
   for desc, qty, cost, note in rows:
-    pdf.cell(95, 8, desc, border=1, align="R")
-    pdf.cell(25, 8, qty, border=1, align="C")
-    pdf.cell(35, 8, cost, border=1, align="C")
+    pdf.cell(35, 8, _ar(note), border=1, align="C")
+    pdf.cell(35, 8, _ar(cost), border=1, align="C")
+    pdf.cell(25, 8, _ar(qty), border=1, align="C")
     pdf.cell(
-        35, 8, note, border=1, align="C", new_x="LMARGIN", new_y="NEXT"
+        95, 8, _ar(desc), border=1, align="R", new_x="LMARGIN", new_y="NEXT"
     )
 
-  pdf.set_font(font_family, size=12)
+  # الإجمالي النهائي
+  pdf.set_font(font_family, size=11)
   pdf.set_fill_color(230, 245, 235)
-  pdf.cell(
-      120,
-      9,
-      "الإجمالي النهائي للمنظومة جاهزة للتشغيل",
-      border=1,
-      fill=True,
-      align="R",
-  )
   pdf.cell(
       70,
       9,
-      f"${grand_total:,.0f}",
+      _ar(f"${grand_total:,.0f}"),
       border=1,
       fill=True,
       align="C",
+  )
+  pdf.cell(
+      120,
+      9,
+      _ar("الإجمالي النهائي للمنظومة جاهزة للتشغيل"),
+      border=1,
+      fill=True,
+      align="R",
       new_x="LMARGIN",
       new_y="NEXT",
   )
   pdf.ln(6)
 
+  # التوصيات الهندسية للتركيب والكوابل
   pdf.set_font(font_family, size=12)
   pdf.set_fill_color(240, 244, 248)
   pdf.cell(
       190,
       8,
-      "ثالثاً: التوصيات الهندسية لترتيب المعدات وتمديد الأسلاك",
+      _ar("ثالثاً: التوصيات الهندسية لترتيب المعدات وتمديد الأسلاك"),
       fill=True,
       align="R",
       new_x="LMARGIN",
@@ -247,7 +272,7 @@ def build_quotation_pdf(
       ),
   ]
   for n in notes:
-    pdf.cell(190, 7, n, align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(190, 7, _ar(n), align="R", new_x="LMARGIN", new_y="NEXT")
 
   out = pdf.output()
   return bytes(out) if isinstance(out, (bytearray, bytes)) else out
