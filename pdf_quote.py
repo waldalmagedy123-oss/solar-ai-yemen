@@ -1,3 +1,4 @@
+from io import BytesIO
 import os
 import arabic_reshaper
 from bidi.algorithm import get_display
@@ -31,6 +32,7 @@ def build_quotation_pdf(
     client_name: str,
     client_phone: str,
     city: str,
+    tier_label: str,
     daily_kwh: float,
     psh: float,
     inv_model: str,
@@ -52,13 +54,14 @@ def build_quotation_pdf(
     trade_in_credit: float,
     grand_total: float,
     payback_years: float,
+    diagram_bytes: bytes = None,
     has_existing_gear: bool = False,
     engineer_name: str = "م. علي المجيدي",
     engineer_phone: str = "772209781",
 ) -> bytes:
   pdf = FPDF(orientation="P", unit="mm", format="A4")
   pdf.add_page()
-  pdf.set_auto_page_break(auto=True, margin=15)
+  pdf.set_auto_page_break(auto=True, margin=12)
 
   font_file = _ensure_arabic_font()
   if font_file:
@@ -68,15 +71,15 @@ def build_quotation_pdf(
     font_family = "Helvetica"
 
   pdf.set_fill_color(20, 60, 110)
-  pdf.rect(0, 0, 210, 32, style="F")
+  pdf.rect(0, 0, 210, 30, style="F")
 
   pdf.set_text_color(255, 255, 255)
-  pdf.set_font(font_family, size=15)
-  pdf.set_xy(10, 7)
+  pdf.set_font(font_family, size=14)
+  pdf.set_xy(10, 6)
   pdf.cell(
       190,
       8,
-      _ar("عرض سعر وتصميم منظومة طاقة شمسية ليثيوم (LiFePO4)"),
+      _ar(f"عرض سعر وتصميم منظومة طاقة شمسية ليثيوم ({tier_label})"),
       align="R",
       new_x="LMARGIN",
       new_y="NEXT",
@@ -93,28 +96,28 @@ def build_quotation_pdf(
       new_y="NEXT",
   )
 
-  pdf.ln(10)
+  pdf.ln(8)
   pdf.set_text_color(30, 30, 30)
 
-  pdf.set_font(font_family, size=12)
+  pdf.set_font(font_family, size=11)
   pdf.set_fill_color(240, 244, 248)
   pdf.cell(
       190,
-      8,
+      7,
       _ar("أولاً: بيانات العميل والمعطيات الهندسية والجدوى"),
       fill=True,
       align="R",
       new_x="LMARGIN",
       new_y="NEXT",
   )
-  pdf.ln(2)
+  pdf.ln(1)
 
   pdf.set_font(font_family, size=10)
   c_label = client_name.strip() if client_name.strip() else "عميل كريم"
   p_label = client_phone.strip() if client_phone.strip() else "غير محدد"
   pdf.cell(
       190,
-      7,
+      6,
       _ar(
           f"العميل: {c_label}   |   رقم التواصل: {p_label}   |   المحافظة:"
           f" {city}"
@@ -125,7 +128,7 @@ def build_quotation_pdf(
   )
   pdf.cell(
       190,
-      7,
+      6,
       _ar(
           f"الاستهلاك اليومي: {daily_kwh:.2f} kWh/يوم   |   الذروة الشمسية:"
           f" {psh} ساعة   |   الاسترداد التقديري: {payback_years} سنة"
@@ -134,29 +137,29 @@ def build_quotation_pdf(
       new_x="LMARGIN",
       new_y="NEXT",
   )
-  pdf.ln(5)
+  pdf.ln(3)
 
-  pdf.set_font(font_family, size=12)
+  pdf.set_font(font_family, size=11)
   pdf.set_fill_color(240, 244, 248)
   pdf.cell(
       190,
-      8,
+      7,
       _ar("ثانياً: المواصفات الفنية المقترحة والتكلفة التقديرية ($)"),
       fill=True,
       align="R",
       new_x="LMARGIN",
       new_y="NEXT",
   )
-  pdf.ln(2)
+  pdf.ln(1)
 
-  pdf.set_font(font_family, size=10)
+  pdf.set_font(font_family, size=9.5)
   pdf.set_fill_color(220, 230, 242)
-  pdf.cell(35, 8, _ar("ملاحظة فنية"), border=1, fill=True, align="C")
-  pdf.cell(35, 8, _ar("الإجمالي ($)"), border=1, fill=True, align="C")
-  pdf.cell(25, 8, _ar("الكمية"), border=1, fill=True, align="C")
+  pdf.cell(35, 7, _ar("ملاحظة فنية"), border=1, fill=True, align="C")
+  pdf.cell(35, 7, _ar("الإجمالي ($)"), border=1, fill=True, align="C")
+  pdf.cell(25, 7, _ar("الكمية"), border=1, fill=True, align="C")
   pdf.cell(
       95,
-      8,
+      7,
       _ar("البند والمواصفات"),
       border=1,
       fill=True,
@@ -207,18 +210,18 @@ def build_quotation_pdf(
     ))
 
   for desc, qty, cost, note in rows:
-    pdf.cell(35, 8, _ar(note), border=1, align="C")
-    pdf.cell(35, 8, _ar(cost), border=1, align="C")
-    pdf.cell(25, 8, _ar(qty), border=1, align="C")
+    pdf.cell(35, 7, _ar(note), border=1, align="C")
+    pdf.cell(35, 7, _ar(cost), border=1, align="C")
+    pdf.cell(25, 7, _ar(qty), border=1, align="C")
     pdf.cell(
-        95, 8, _ar(desc), border=1, align="R", new_x="LMARGIN", new_y="NEXT"
+        95, 7, _ar(desc), border=1, align="R", new_x="LMARGIN", new_y="NEXT"
     )
 
   pdf.set_font(font_family, size=11)
   pdf.set_fill_color(230, 245, 235)
   pdf.cell(
       70,
-      9,
+      8,
       _ar(f"${grand_total:,.0f}"),
       border=1,
       fill=True,
@@ -226,7 +229,7 @@ def build_quotation_pdf(
   )
   pdf.cell(
       120,
-      9,
+      8,
       _ar("الإجمالي النهائي للمنظومة جاهزة للتشغيل"),
       border=1,
       fill=True,
@@ -234,42 +237,40 @@ def build_quotation_pdf(
       new_x="LMARGIN",
       new_y="NEXT",
   )
-  pdf.ln(6)
+  pdf.ln(4)
 
-  pdf.set_font(font_family, size=12)
-  pdf.set_fill_color(240, 244, 248)
-  pdf.cell(
-      190,
-      8,
-      _ar("ثالثاً: التوصيات الهندسية لترتيب المعدات وتمديد الأسلاك"),
-      fill=True,
-      align="R",
-      new_x="LMARGIN",
-      new_y="NEXT",
-  )
-  pdf.ln(2)
+  # إدراج المخطط الهندسي للتوصيل إن وجد
+  if diagram_bytes:
+    pdf.set_font(font_family, size=11)
+    pdf.set_fill_color(240, 244, 248)
+    pdf.cell(
+        190,
+        7,
+        _ar("ثالثاً: مخطط التوصيل وتوزيع المعدات والكابلات"),
+        fill=True,
+        align="R",
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.ln(2)
+    pdf.image(BytesIO(diagram_bytes), x=15, w=180)
+    pdf.ln(3)
 
-  pdf.set_font(font_family, size=10)
+  pdf.set_font(font_family, size=9.5)
   notes = [
       (
-          f"• تثبيت الإنفرتر والبطارية في مكان مظلل وجيد التهوية، مع إبقاء"
-          f" المسافة قصيرة (~{dist_bat}م) بكابل {cables_info['bat_mm2']}"
-          " لتقليل هبوط الجهد."
+          f"• تثبيت الإنفرتر والبطارية في مكان مظلل وجيد التهوية، بمسافة قصيرة"
+          f" (~{dist_bat}م) بكابل {cables_info['bat_mm2']} لتقليل هبوط الجهد."
       ),
       (
           f"• تمديد كابل الألواح من السطح (~{dist_pv}م) بمقطع"
-          f" {cables_info['pv_mm2']} وتوصيل الألواح على التوالي لرفع جهد"
-          " المدخل الشمسي."
-      ),
-      (
-          f"• ربط خرج الإنفرتر بطبلون المنزل (~{dist_ac}م) بكابل"
-          f" {cables_info['ac_mm2']} مع قواطع حماية DC/AC وتأريض سليم."
+          f" {cables_info['pv_mm2']} مع قاطع DC ومانع صواعق SPD."
       ),
   ]
   if has_existing_gear:
     notes.append(
         "• تنبيه الترقية: يُفضّل فصل البطاريات القديمة تماماً وعدم دمجها مع"
-        " بطارية الليثيوم الجديدة، وفحص توافق الألواح الحالية قبل الدمج."
+        " بطارية الليثيوم الجديدة."
     )
   notes.append(
       "• الأسعار تقديرية ومرتبطة بتوفر المخزون لدى الوكلاء وأسعار النقل وقت"
@@ -277,7 +278,7 @@ def build_quotation_pdf(
   )
 
   for n in notes:
-    pdf.cell(190, 7, _ar(n), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(190, 6, _ar(n), align="R", new_x="LMARGIN", new_y="NEXT")
 
   out = pdf.output()
   return bytes(out) if isinstance(out, (bytearray, bytes)) else out
