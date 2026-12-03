@@ -1,9 +1,11 @@
 import base64
 import json
 import math
+import urllib.parse
 from engine import (
     GOVERNORATES,
     OLD_BATTERY_VALUES,
+    analyze_image_with_ai,
     calculate_cables,
     delete_product,
     fetch_orders_df,
@@ -33,6 +35,25 @@ st.markdown(
     .stApp { direction: rtl; text-align: right; }
     div[data-testid="stMetricValue"] { direction: ltr; text-align: right; }
     .stButton>button, .stDownloadButton>button { width: 100%; border-radius: 8px; font-weight: bold; }
+    .hero-card {
+        background: linear-gradient(135deg, #102a43 0%, #243b53 100%);
+        color: white;
+        padding: 18px 22px;
+        border-radius: 12px;
+        margin-bottom: 16px;
+        border-right: 6px solid #f59e0b;
+    }
+    .wa-btn {
+        display: inline-block;
+        background-color: #25D366;
+        color: white !important;
+        padding: 10px 18px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-weight: bold;
+        text-align: center;
+        width: 100%;
+    }
 </style>
 """,
     unsafe_allow_html=True,
@@ -40,12 +61,66 @@ st.markdown(
 
 init_db()
 
+ENG_PHONE_INTL = "967772209781"
+ENG_PHONE_LOCAL = "772209781"
+
 try:
   ENG_PASSWORD = st.secrets.get("ENG_PASSWORD", "ali2026")
   MERCHANT_PASSWORD = st.secrets.get("MERCHANT_PASSWORD", "dealer2026")
 except Exception:
   ENG_PASSWORD = "ali2026"
   MERCHANT_PASSWORD = "dealer2026"
+
+
+def render_wiring_diagram_svg(
+    num_panels, panel_w, pv_mm2, dist_pv, inv_model, sys_v, bat_model, bat_mm2, dist_bat, ac_mm2
+):
+  """مخطط هندسي بصري لتوزيع وتوصيل مكونات المنظومة"""
+  svg_html = f"""
+    <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:12px; margin:10px 0; text-align:center; direction:ltr;">
+      <div style="font-weight:bold; color:#0f172a; margin-bottom:8px; direction:rtl;">🔌 المخطط التخطيطي لتوصيل وتوزيع المنظومة</div>
+      <svg viewBox="0 0 820 210" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg">
+        <!-- PV Array -->
+        <rect x="15" y="25" width="160" height="75" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+        <text x="95" y="55" font-size="13" font-weight="bold" text-anchor="middle" fill="#1e3a8a">PV Solar Array</text>
+        <text x="95" y="75" font-size="11" text-anchor="middle" fill="#1e40af">{num_panels}x {int(panel_w)}W (Series)</text>
+
+        <!-- Line PV -> Inverter -->
+        <line x1="175" y1="62" x2="310" y2="62" stroke="#dc2626" stroke-width="3"/>
+        <rect x="200" y="38" width="85" height="20" rx="4" fill="#fee2e2"/>
+        <text x="242" y="52" font-size="10" font-weight="bold" text-anchor="middle" fill="#991b1b">DC {pv_mm2} ({dist_pv}m)</text>
+        <text x="242" y="78" font-size="9" text-anchor="middle" fill="#475569">DC Breaker + SPD</text>
+
+        <!-- Hybrid Inverter -->
+        <rect x="310" y="20" width="190" height="90" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="2.5"/>
+        <text x="405" y="50" font-size="13" font-weight="bold" text-anchor="middle" fill="#92400e">Hybrid Inverter</text>
+        <text x="405" y="70" font-size="10" text-anchor="middle" fill="#78350f">{inv_model[:24]}</text>
+        <text x="405" y="88" font-size="10" font-weight="bold" text-anchor="middle" fill="#b45309">System: {sys_v}V DC</text>
+
+        <!-- Line Inverter -> Home DB -->
+        <line x1="500" y1="62" x2="640" y2="62" stroke="#16a34a" stroke-width="3"/>
+        <rect x="525" y="38" width="90" height="20" rx="4" fill="#dcfce7"/>
+        <text x="570" y="52" font-size="10" font-weight="bold" text-anchor="middle" fill="#166534">AC {ac_mm2} 220V</text>
+        <text x="570" y="78" font-size="9" text-anchor="middle" fill="#475569">AC Breakers + ATS</text>
+
+        <!-- Home Distribution Board -->
+        <rect x="640" y="25" width="165" height="75" rx="10" fill="#dcfce7" stroke="#15803d" stroke-width="2"/>
+        <text x="722" y="55" font-size="13" font-weight="bold" text-anchor="middle" fill="#14532d">Home Loads (DB)</text>
+        <text x="722" y="75" font-size="11" text-anchor="middle" fill="#166534">220V AC + Earthing</text>
+
+        <!-- Line Inverter <-> Battery -->
+        <line x1="405" y1="110" x2="405" y2="145" stroke="#0284c7" stroke-width="4"/>
+        <text x="515" y="132" font-size="10" font-weight="bold" text-anchor="middle" fill="#0369a1">Bat Cable: {bat_mm2} ({dist_bat}m) + DC Fuse</text>
+
+        <!-- LiFePO4 Battery -->
+        <rect x="295" y="145" width="220" height="55" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+        <text x="405" y="168" font-size="12" font-weight="bold" text-anchor="middle" fill="#0c4a6e">LiFePO4 Battery + BMS</text>
+        <text x="405" y="186" font-size="10" text-anchor="middle" fill="#0369a1">{bat_model[:28]}</text>
+      </svg>
+    </div>
+    """
+  st.markdown(svg_html, unsafe_allow_html=True)
+
 
 with st.sidebar:
   st.title("☀️ الطاقة الشمسية الذكية")
@@ -72,7 +147,31 @@ products_df = fetch_products_df()
 # 1. بوابة العملاء
 # ==========================================================
 if role == "👤 بوابة العملاء (صمّم منظومتك)":
-  st.header("☀️ صمّم منظومة الليثيوم لمنزلك واحصل على أفضل أسعار السوق")
+  st.markdown(
+      """
+      <div class="hero-card">
+          <h3 style="margin:0 0 6px 0; color:#fbbf24;">☀️ المستشار الهندسي وسوق منظومات الليثيوم في اليمن</h3>
+          <p style="margin:0; font-size:14px; color:#e2e8f0;">
+              إشراف وتنفيذ: <b>م. علي المجيدي</b> (مهندس اتصالات وإلكترونيات وأنظمة طاقة) —
+              معاينة ميدانية • توريد من الوكلاء المعتمدين • تركيب وحماية هندسية متكاملة
+          </p>
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+
+  # ميزة قراءة صورة الفاتورة أو ملصق الجهاز بالذكاء الاصطناعي
+  with st.expander("📸 هل لديك صورة فاتورة كهرباء أو ملصق جهاز؟ ارفعها ليقرأها الذكاء الاصطناعي"):
+    scan_img = st.file_uploader(
+        "ارفع صورة الفاتورة أو لوحة مواصفات الجهاز (W / kWh):",
+        type=["jpg", "jpeg", "png"],
+        key="vision_scan",
+    )
+    if scan_img is not None:
+      if st.button("🔍 استخراج البيانات من الصورة الآن"):
+        with st.spinner("جاري قراءة الأرقام والمواصفات من الصورة..."):
+          scan_result = analyze_image_with_ai(scan_img)
+          st.info(scan_result)
 
   col1, col2, col3 = st.columns(3)
 
@@ -101,9 +200,7 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
           "سعر الكيلوواط التجاري (ريال):", min_value=1, value=312, step=10
       )
       base_daily_kwh = (bill_yr / kw_price) / 30.0
-      monthly_bill_usd_est = (
-          bill_yr / 530.0
-      )  # تقدير تقريبي للدولار للمقارنة الزمنية
+      monthly_bill_usd_est = bill_yr / 530.0
     elif calc_method == "الاستهلاك الشهري (kWh)":
       monthly_kwh = st.number_input(
           "الاستهلاك الشهري بالكيلوواط/ساعة:", min_value=0.0, value=100.0, step=5.0
@@ -167,6 +264,7 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
       + (4.5 if ex_ac else 0)
   )
 
+  # --- حساب الباقة الأساسية (الاقتصادية المدروسة) ---
   req_inv_kw = peak_kw * 1.25
   sys_v = 24 if req_inv_kw <= 3.5 else 48
   req_bat_kwh = (total_daily_kwh * 1.15) / 0.85
@@ -199,7 +297,6 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
         panels_cost + inv_cost + bat_cost + cables_and_acc_total
     )
 
-    # أتعاب التركيب والهندسة (12%) + عمولات التجار الخاصة (مخفية عن العميل)
     eng_labor_fee = round(hardware_subtotal * 0.12, 1)
     merchant_commissions = round(
         (num_panels * float(best_panel["commission_usd"]))
@@ -213,34 +310,79 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
         100.0, round(hardware_subtotal + eng_labor_fee - trade_in_credit, 0)
     )
 
-    # حساب فترة الاسترداد التقديرية بالسنوات
+    # --- حساب الباقة المثالية الموسعة (للمقارنة جنباً إلى جنب) ---
+    ideal_panels = num_panels + 2
+    ideal_bat = select_best_equipment(
+        products_df, "battery", req_bat_kwh * 1.4, city, req_voltage=sys_v
+    )
+    if ideal_bat is None:
+      ideal_bat = best_bat
+    ideal_hw = (
+        (ideal_panels * float(best_panel["landed_price"]))
+        + inv_cost
+        + float(ideal_bat["landed_price"])
+        + cables_and_acc_total
+        + 30.0
+    )
+    ideal_total = max(
+        100.0, round(ideal_hw * 1.12 - trade_in_credit, 0)
+    )
+
     est_monthly_savings = max(monthly_bill_usd_est * 1.2, 25.0)
     payback_years = round(grand_total / (est_monthly_savings * 12.0), 1)
 
     st.divider()
     st.success(
-        f"✅ تم تصميم المنظومة المثالية لمحافظة **{city}** لتغطية"
+        f"✅ تم تصميم المنظومة لمحافظة **{city}** لتغطية"
         f" **{total_daily_kwh:.1f} kWh/يوم**"
     )
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("الإنفرتر الهجين", best_inv["brand_model"], f"نظام {sys_v}V")
-    m2.metric(
-        "بطارية الليثيوم",
+    # مقارنة بين الباقة الاقتصادية والباقة المثالية
+    st.subheader("⚖️ مقارنة الخيارات المتاحة لمنزلك")
+    pkg1, pkg2 = st.columns(2)
+    with pkg1:
+      st.info(f"""
+      **1️⃣ الخيار القياسي الاقتصادي: `${grand_total:,.0f}`**
+      * **الإنفرتر:** {best_inv['brand_model']} ({sys_v}V)
+      * **البطارية:** {best_bat['brand_model']} ({best_bat['spec_value']} kWh)
+      * **الألواح:** {num_panels} ألواح ({total_pv_kw:.2f} kWp)
+      * **فترة الاسترداد التقديرية:** ~{payback_years} سنة
+      """)
+    with pkg2:
+      st.success(f"""
+      **2️⃣ الخيار المثالي (راحة أعلى في الأيام الغائمة): `${ideal_total:,.0f}`**
+      * **الإنفرتر:** {best_inv['brand_model']} ({sys_v}V)
+      * **البطارية:** {ideal_bat['brand_model']} ({ideal_bat['spec_value']} kWh)
+      * **الألواح:** {ideal_panels} ألواح ({(ideal_panels * float(best_panel['spec_value']))/1000:.2f} kWp)
+      * **الميزة:** مخزون طاقة احتياطي أكبر وتحمل أفضل للغيوم والتوسع
+      """)
+
+    # المخطط التخطيطي لتوصيل وتوزيع المنظومة
+    render_wiring_diagram_svg(
+        num_panels,
+        best_panel["spec_value"],
+        cables_info["pv_mm2"],
+        dist_pv,
+        best_inv["brand_model"],
+        sys_v,
         best_bat["brand_model"],
-        f"{best_bat['spec_value']} kWh",
+        cables_info["bat_mm2"],
+        dist_bat,
+        cables_info["ac_mm2"],
     )
-    m3.metric(
-        "الألواح الشمسية",
-        f"{num_panels} × {best_panel['brand_model']}",
-        f"إجمالي {total_pv_kw:.2f} kWp",
-    )
-    delta_txt = (
-        f"بعد خصم ${trade_in_credit:,.0f} استبدال"
-        if trade_in_credit > 0
-        else f"استرداد ~{payback_years} سنة"
-    )
-    m4.metric("التكلفة النهائية للمنظومة", f"${grand_total:,.0f}", delta_txt)
+
+    # حاسبة خطة الدفع / الأقساط الميسّرة
+    with st.expander("💳 حاسبة خطة الدفع / الأقساط التقديرية"):
+      inst_c1, inst_c2, inst_c3 = st.columns(3)
+      with inst_c1:
+        down_pct = st.slider("نسبة الدفعة المقدمة (%):", 30, 80, 50, step=10)
+      with inst_c2:
+        months = st.selectbox("مدة التقسيط (بالأشهر):", [3, 6, 9, 12], index=1)
+      with inst_c3:
+        down_payment = round(grand_total * (down_pct / 100.0), 0)
+        remaining = grand_total - down_payment
+        monthly_installment = round(remaining / months, 1)
+        st.metric("القسط الشهري التقديري", f"${monthly_installment:,.1f}/شهر", f"مقدم ${down_payment:,.0f}")
 
     if trade_in_credit > 0:
       st.caption(
@@ -269,13 +411,6 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
               base64.b64decode(item["image_base64"]), use_container_width=True
           )
 
-    st.info(f"""
-        **📐 الدليل الهندسي لترتيب المعدات وتمديد الأسلاك:**
-        1. **الإنفرتر والبطارية:** يُثبّتان في مكان مظلل وجيد التهوية قريباً من طبلون الكهرباء الرئيسي، وبمسافة لا تتجاوز **{dist_bat} متر** بكابل نحاسي **{cables_info['bat_mm2']}**.
-        2. **كابل الألواح:** بطول **{dist_pv} متر** (ذهاب وإياب) بمقطع **{cables_info['pv_mm2']}** وتوصيل توالي مناسب لمدخل MPPT.
-        3. **الربط بالطبلون:** كابل نحاسي **{cables_info['ac_mm2']}** بطول **{dist_ac} متر** مع قواطع حماية DC/AC وتأريض.
-        """)
-
     if st.button("🤖 اطلب تحليل المستشار الذكي (Gemini AI) لهذه المنظومة"):
       with st.spinner("جاري تحليل الأحمال والجدوى الاقتصادية..."):
         ai_text = generate_ai_consultation(
@@ -292,7 +427,7 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
         )
         st.markdown(ai_text)
 
-    st.subheader("📄 تحميل عرض السعر أو طلب التنفيذ (م. علي المجيدي)")
+    st.subheader("📄 تحميل عرض السعر أو التواصل المباشر (م. علي المجيدي)")
     c_info1, c_info2 = st.columns(2)
     with c_info1:
       c_name = st.text_input("الاسم الكامل (يُطبع في عرض السعر):")
@@ -326,19 +461,34 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
         payback_years=payback_years,
         has_existing_gear=has_existing_gear,
         engineer_name="م. علي المجيدي",
-        engineer_phone="772209781",
+        engineer_phone=ENG_PHONE_LOCAL,
     )
 
-    btn_col1, btn_col2 = st.columns(2)
+    btn_col1, btn_col2, btn_col3 = st.columns(3)
     with btn_col1:
       st.download_button(
-          label="📄 تحميل عرض السعر والتقرير الهندسي (PDF)",
+          label="📄 تحميل عرض السعر (PDF)",
           data=pdf_bytes,
           file_name=f"عرض_سعر_طاقة_شمسية_{city}.pdf",
           mime="application/pdf",
       )
     with btn_col2:
-      if st.button("✅ إرسال الطلب للمهندس للتنسيق والتركيب"):
+      wa_summary = (
+          f"مرحباً م. علي المجيدي، صممت منظومة على المنصة:\n"
+          f"- الاسم: {c_name if c_name else 'عميل'}\n"
+          f"- المحافظة: {city}\n"
+          f"- الاستهلاك اليومي: {total_daily_kwh:.1f} kWh\n"
+          f"- المنظومة: {best_inv['brand_model']} + {best_bat['brand_model']} + {num_panels} ألواح\n"
+          f"- التكلفة التقديرية: ${grand_total:,.0f}\n"
+          f"أرغب بالتنسيق للمعاينة والتركيب."
+      )
+      wa_link = f"https://wa.me/{ENG_PHONE_INTL}?text={urllib.parse.quote(wa_summary)}"
+      st.markdown(
+          f'<a href="{wa_link}" target="_blank" class="wa-btn">💬 إرسال الملخص للمهندس عبر واتساب</a>',
+          unsafe_allow_html=True,
+      )
+    with btn_col3:
+      if st.button("✅ تسجيل الطلب في المنصة"):
         if not c_name.strip() or not c_phone.strip():
           st.error("يرجى إدخال الاسم ورقم الهاتف لإرسال الطلب.")
         else:
@@ -389,9 +539,6 @@ if role == "👤 بوابة العملاء (صمّم منظومتك)":
         "لا تتوفر حالياً معدات مطابقة لهذه السعة الكبيرة في قاعدة البيانات."
     )
 
-# ==========================================================
-# 2. بوابة المهندس
-# ==========================================================
 elif role == "👷‍♂️ بوابة المهندس (إدارة الطلبات والتوريد)":
   st.header("👷‍♂️ لوحة تحكم المهندس: الطلبات والعمولات وإدارة المخزون")
   pwd = st.text_input("أدخل كلمة مرور المهندس:", type="password")
@@ -486,9 +633,6 @@ elif role == "👷‍♂️ بوابة المهندس (إدارة الطلبات
         st.success("تم حذف المنتج.")
         st.rerun()
 
-# ==========================================================
-# 3. بوابة الوكلاء والتجار
-# ==========================================================
 elif role == "🏪 بوابة الوكلاء والتجار (إضافة المعدات)":
   st.header("🏪 بوابة الوكلاء والموردين المعتمدين")
   m_pwd = st.text_input("أدخل رمز الدخول الخاص بالتجار:", type="password")
@@ -560,4 +704,4 @@ elif role == "🏪 بوابة الوكلاء والتجار (إضافة المع
             img_b64,
         ))
         st.success(f"✅ تم نشر **{brand}** بنجاح!")
-          
+
