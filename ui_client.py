@@ -273,18 +273,12 @@ def render_client_portal(products_df):
             )
         with btn_col2:
             wa_summary = (
-                f"مرحباً {ENG_NAME}، صممت منظومة على المنصة:
-"
-                f"- الاسم: {c_name if c_name else 'عميل'}
-"
-                f"- المحافظة: {city}
-"
-                f"- الاستهلاك اليومي: {total_daily_kwh:.1f} kWh
-"
-                f"- المنظومة: {best_inv['brand_model']} + {best_bat['brand_model']} + {num_panels} ألواح
-"
-                f"- التكلفة التقديرية: ${grand_total:,.0f}
-"
+                f"مرحباً {ENG_NAME}، صممت منظومة على المنصة:\n"
+                f"- الاسم: {c_name if c_name else 'عميل'}\n"
+                f"- المحافظة: {city}\n"
+                f"- الاستهلاك اليومي: {total_daily_kwh:.1f} kWh\n"
+                f"- المنظومة: {best_inv['brand_model']} + {best_bat['brand_model']} + {num_panels} ألواح\n"
+                f"- التكلفة التقديرية: ${grand_total:,.0f}\n"
                 "أرغب بالتنسيق للمعاينة والتركيب."
             )
             wa_link = f"https://wa.me/{ENG_PHONE_INTL}?text={urllib.parse.quote(wa_summary)}"
@@ -321,3 +315,4 @@ def render_client_portal(products_df):
                     st.success(f"تم تسجيل طلبك بنجاح! سيتواصل معك **{ENG_NAME}** قريباً للمعاينة والتركيب.")
     else:
         st.warning("لا تتوفر حالياً معدات مطابقة لهذه السعة الكبيرة في قاعدة البيانات.")
+        
